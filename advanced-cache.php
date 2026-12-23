@@ -61,7 +61,7 @@ class batcache {
 	var $redirect_location = false; // This is set to the redirect location.
 
 	var $use_stale        = true; // Is it ok to return stale cached response when updating the cache?
-	var $uncached_headers = array('transfer-encoding'); // These headers will never be cached. Apply strtolower.
+	var $uncached_headers = array('transfer-encoding'); // These headers will never be cached. Case does not matter.
 
 	var $debug   = true; // Set false to hide the batcache info <!-- comment -->
 
@@ -332,13 +332,8 @@ class batcache {
 			$this->cache['headers'][$k][] = $v;
 		}
 
-		if ( !empty( $this->cache['headers'] ) && !empty( $this->uncached_headers ) ) {
-			foreach ( $this->uncached_headers as $header )
-				unset( $this->cache['headers'][$header] );
-		}
-
 		foreach ( $this->cache['headers'] as $header => $values ) {
-			// Do not cache if cookies were set
+			// Do not cache if cookies were set, whatever uncached_headers holds.
 			if ( strtolower( $header ) === 'set-cookie' ) {
 				wp_cache_delete( "{$this->url_key}_genlock", $this->group );
 				return $output;
@@ -351,7 +346,16 @@ class batcache {
 
 		$this->cache['max_age'] = $this->max_age;
 
-		wp_cache_set($this->key, $this->cache, $this->group, $this->max_age + $this->seconds + 30);
+		// Drop these headers from the stored copy only, so this response keeps what the page sent. Case does not matter.
+		$stored           = $this->cache;
+		$uncached_headers = array_map( 'strtolower', (array) $this->uncached_headers );
+		foreach ( array_keys( $stored['headers'] ) as $header ) {
+			if ( in_array( strtolower( $header ), $uncached_headers, true ) ) {
+				unset( $stored['headers'][ $header ] );
+			}
+		}
+
+		wp_cache_set( $this->key, $stored, $this->group, $this->max_age + $this->seconds + 30 );
 
 		// Unlock regeneration
 		wp_cache_delete("{$this->url_key}_genlock", $this->group);
@@ -486,9 +490,21 @@ if ((isset($_SERVER['REQUEST_METHOD']) && !in_array($_SERVER['REQUEST_METHOD'], 
 	return;
 }
 
-// Never batcache a request with X-WP-Nonce header.
-if ( ! empty( $_SERVER['HTTP_X_WP_NONCE'] ) ) {
+// Never batcache a request with a body. The cache key has no body in it.
+if ( ( isset( $_SERVER['CONTENT_LENGTH'] ) && (int) $_SERVER['CONTENT_LENGTH'] > 0 ) || ! empty( $_SERVER['HTTP_TRANSFER_ENCODING'] ) ) {
+	batcache_stats( 'batcache', 'body_skip' );
+	return;
+}
+
+// Never batcache a request with X-WP-Nonce header. WordPress reads it with isset, so an empty value or 0 counts.
+if ( isset( $_SERVER['HTTP_X_WP_NONCE'] ) ) {
 	batcache_stats( 'batcache', 'x_wp_nonce_skip' );
+	return;
+}
+
+// Never batcache a request that overrides its method. The cache key has the real method in it.
+if ( isset( $_SERVER['HTTP_X_HTTP_METHOD_OVERRIDE'] ) ) {
+	batcache_stats( 'batcache', 'method_override_skip' );
 	return;
 }
 
